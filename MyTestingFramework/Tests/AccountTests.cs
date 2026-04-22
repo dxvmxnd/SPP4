@@ -10,62 +10,59 @@ public class AccountTests
 {
     private BankAccount _account;
 
-    // Метод подготовки (выполнится перед каждым тестом)
     [MyBefore]
     public void Setup()
     {
         _account = new BankAccount("Test User", 1000);
     }
 
-    [MyTest(Description = "Проверка начального баланса", Priority = 1)]
-    public void InitialBalance_ShouldBeCorrect()
+    // Параметризованный тест, который создаст 50 запусков.
+    // Каждый запуск имитирует работу разной длительности.
+    [MyTestCase(1)] [MyTestCase(2)] [MyTestCase(3)] [MyTestCase(4)] [MyTestCase(5)]
+    [MyTestCase(6)] [MyTestCase(7)] [MyTestCase(8)] [MyTestCase(9)] [MyTestCase(10)]
+    [MyTestCase(11)] [MyTestCase(12)] [MyTestCase(13)] [MyTestCase(14)] [MyTestCase(15)]
+    [MyTestCase(16)] [MyTestCase(17)] [MyTestCase(18)] [MyTestCase(19)] [MyTestCase(20)]
+    [MyTestCase(21)] [MyTestCase(22)] [MyTestCase(23)] [MyTestCase(24)] [MyTestCase(25)]
+    [MyTestCase(26)] [MyTestCase(27)] [MyTestCase(28)] [MyTestCase(29)] [MyTestCase(30)]
+    [MyTestCase(31)] [MyTestCase(32)] [MyTestCase(33)] [MyTestCase(34)] [MyTestCase(35)]
+    [MyTestCase(36)] [MyTestCase(37)] [MyTestCase(38)] [MyTestCase(39)] [MyTestCase(40)]
+    [MyTestCase(41)] [MyTestCase(42)] [MyTestCase(43)] [MyTestCase(44)] [MyTestCase(45)]
+    [MyTestCase(46)] [MyTestCase(47)] [MyTestCase(48)] [MyTestCase(49)] [MyTestCase(50)]
+    [MyTest(Description = "Массовый нагрузочный тест")]
+    public async Task MassLoadTest(int iteration)
     {
-        MyAssert.AreEqual(1000.0, _account.Balance);
-    }
-
-    [MyTest(Description = "Проверка пополнения счета")]
-    public void Deposit_ShouldIncreaseBalance()
-    {
-        _account.Deposit(500);
+        // рандомная задержка от 0.1 до 1 сек
+        var randomDelay = new Random().Next(100, 1000);
+        await Task.Delay(randomDelay);
+        
+        _account.Deposit(iteration);
         MyAssert.GreaterThan((int)_account.Balance, 1000);
     }
 
-    // Тест с параметрами
-    [MyTestCase(200.0, 800.0)]
-    [MyTestCase(500.0, 500.0)]
-    [MyTest(Description = "Параметризованный тест снятия средств")]
-    public void Withdraw_ShouldDecreaseBalance(double amount, double expectedBalance)
+    [MyTest(Description = "Очень долгий тест №1 (5 секунд)")]
+    public async Task ExtraLongTest1()
     {
-        _account.Withdraw(amount);
-        MyAssert.AreEqual(expectedBalance, _account.Balance);
+        await Task.Delay(5000);
+        MyAssert.IsTrue(true);
     }
 
-    [MyTest(Description = "Проверка владельца (строковые методы)")]
-    public void OwnerName_ShouldStartWithCorrectPrefix()
+    [MyTest(Description = "Очень долгий тест №2 (3 секунды)")]
+    public async Task ExtraLongTest2()
     {
-        MyAssert.StartsWith("Test", _account.Owner);
+        await Task.Delay(3000);
+        MyAssert.IsNotNull(_account);
     }
 
-    [MyTest(Description = "Проверка списка транзакций")]
-    public void Transactions_ShouldNotBeEmptyAfterDeposit()
+    [MyTest(Description = "Тест на мгновенный провал")]
+    public void QuickFail()
     {
-        _account.Deposit(100);
-        var txs = _account.GetTransactions();
-        MyAssert.IsNotEmpty(txs); // Мы добавим этот метод в MyAssert ниже, либо используй IsFalse(txs.Count == 0)
+        MyAssert.AreEqual(1, 2);
     }
 
-    // Асинхронный тест
-    [MyTest(Description = "Асинхронная проверка количества транзакций")]
-    public async Task AsyncTransactionCount_ShouldWork()
+    [MyTest(Description = "Тест с таймаутом")]
+    [MyTimeout(1000)]
+    public async Task FastTimeoutTest()
     {
-        _account.Deposit(100);
-        int count = await _account.GetTransactionCountAsync();
-        MyAssert.AreEqual(1, count);
-    }
-
-    [MyTest(Description = "Этот тест будет пропущен", Skip = true)]
-    public void SkippedTest()
-    {
-        MyAssert.IsTrue(false);
+        await Task.Delay(1000); 
     }
 }

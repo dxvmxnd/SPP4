@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using MyTestingFramework.Framework;
 
@@ -8,122 +11,130 @@ namespace MyTestingFramework.Runner;
 
 public class TestExecutor
 {
-    // Вспомогательный класс для хранения статистики
-    private class TestResult
+    private readonly object _consoleLock = new(); // Для синхронизации записи в консоль
+    private int _passed = 0;
+    private int _failed = 0;
+    private int _skipped = 0;
+
+    public async Task RunTestsParallelAsync(Assembly assembly, int maxParallelism)
     {
-        public int Passed { get; set; }
-        public int Failed { get; set; }
-    }
+        // сброс счетчиков
+        _passed = 0; _failed = 0; _skipped = 0;
 
-    public async Task RunTestsAsync(Assembly assembly)
-    {
-        var testClasses = assembly.GetTypes()
-            .Where(t => t.GetCustomAttribute<MyTestClassAttribute>() != null);
+        // сбор всехметодов
+        var testMethods = assembly.GetTypes()
+            .Where(t => t.GetCustomAttribute<MyTestClassAttribute>() != null)
+            .SelectMany(t => t.GetMethods())
+            .Where(m => m.GetCustomAttribute<MyTestAttribute>() != null)
+            .ToList();
 
-        int totalPassed = 0;
-        int totalFailed = 0;
-        int totalSkipped = 0;
+        Console.WriteLine($"=== Запуск {testMethods.Count} тестов ===");
+        Console.WriteLine($"Макс. потоков (MaxDegreeOfParallelism): {maxParallelism}\n");
+        
+        var sw = Stopwatch.StartNew();
 
-        Console.WriteLine($"=== Запуск тестов в сборке: {assembly.GetName().Name} ===\n");
+        // Семафор ограничивает количество одновременно запущенных задач
+        using var semaphore = new SemaphoreSlim(maxParallelism);
+        var tasks = new List<Task>();
 
-        foreach (var type in testClasses)
+        foreach (var method in testMethods)
         {
-            Console.WriteLine($"Класс: {type.Name}");
-
-            var beforeMethod = type.GetMethods().FirstOrDefault(m => m.GetCustomAttribute<MyBeforeAttribute>() != null);
-            var afterMethod = type.GetMethods().FirstOrDefault(m => m.GetCustomAttribute<MyAfterAttribute>() != null);
-
-            var testMethods = type.GetMethods()
-                .Where(m => m.GetCustomAttribute<MyTestAttribute>() != null)
-                .OrderBy(m => m.GetCustomAttribute<MyTestAttribute>()!.Priority);
-
-            foreach (var method in testMethods)
-            {
-                var attr = method.GetCustomAttribute<MyTestAttribute>()!;
-                
-                if (attr.Skip)
-                {
-                    Console.WriteLine($"  [SKIP] {method.Name} (Причина: пропущен)");
-                    totalSkipped++;
-                    continue;
-                }
-
-                var testCases = method.GetCustomAttributes<MyTestCaseAttribute>().ToList();
-                
-                if (!testCases.Any())
-                {
-                    var result = await ExecuteTestMethod(type, method, null, beforeMethod, afterMethod, attr.Description);
-                    totalPassed += result.Passed;
-                    totalFailed += result.Failed;
-                }
-                else
-                {
-                    foreach (var testCase in testCases)
-                    {
-                        var result = await ExecuteTestMethod(type, method, testCase.Args, beforeMethod, afterMethod, attr.Description);
-                        totalPassed += result.Passed;
-                        totalFailed += result.Failed;
-                    }
-                }
-            }
-            Console.WriteLine();
-        }
-
-        Console.WriteLine("=====================================");
-        Console.WriteLine($"Итог: Пройдено: {totalPassed}, Провалено: {totalFailed}, Пропущено: {totalSkipped}");
-        Console.WriteLine("=====================================");
-    }
-
-    private async Task<TestResult> ExecuteTestMethod(Type type, MethodInfo method, object[]? args, MethodInfo? before, MethodInfo? after, string desc)
-    {
-        var result = new TestResult();
-        object? instance = Activator.CreateInstance(type);
-        string argsInfo = args != null && args.Length > 0 ? $"({string.Join(", ", args)})" : "";
-        string testName = string.IsNullOrEmpty(desc) ? method.Name : desc;
-
-        try
-        {
-            // Setup
-            before?.Invoke(instance, null);
-
-            // Вызов метода через рефлексию
-            object? taskResult = method.Invoke(instance, args);
+            var testCases = method.GetCustomAttributes<MyTestCaseAttribute>().ToList();
             
-            // Если метод асинхронный, дожидаемся его
-            if (taskResult is Task task)
-            {
-                await task;
-            }
-
-            // Teardown
-            after?.Invoke(instance, null);
-
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.WriteLine($"  [PASS] {testName} {argsInfo}");
-            result.Passed = 1;
-        }
-        catch (TargetInvocationException ex) 
-        {
-            // Извлекаем реальную причину ошибки из InnerException
-            var actualException = ex.InnerException ?? ex;
             
-            if (actualException is MyAssertException)
+            if (!testCases.Any())
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine($"  [FAIL] {testName} {argsInfo} -> {actualException.Message}");
+                tasks.Add(RunWithSemaphore(method, null, semaphore));
             }
             else
             {
-                Console.ForegroundColor = ConsoleColor.Yellow;
-                Console.WriteLine($"  [ERROR] {testName} {argsInfo} -> Ошибка: {actualException.Message}");
+                foreach (var tc in testCases)
+                {
+                    tasks.Add(RunWithSemaphore(method, tc.Args, semaphore));
+                }
             }
-            result.Failed = 1;
+        }
+
+        await Task.WhenAll(tasks);
+        sw.Stop();
+
+        Console.WriteLine("\n=====================================");
+        Console.WriteLine($"Итог: Пройдено: {_passed}, Провалено: {_failed}, Пропущено: {_skipped}");
+        Console.WriteLine($"ОБЩЕЕ ВРЕМЯ: {sw.ElapsedMilliseconds} мс");
+        Console.WriteLine("=====================================");
+    }
+
+    private async Task RunWithSemaphore(MethodInfo method, object[]? args, SemaphoreSlim semaphore)
+    {
+        await semaphore.WaitAsync(); //занятие слота в потоке
+        try
+        {
+            await ExecuteTestMethod(method, args);
         }
         finally
         {
-            Console.ResetColor();
+            semaphore.Release(); // освьобождение
+        }
+    }
+
+    private async Task ExecuteTestMethod(MethodInfo method, object[]? args)
+    {
+        var attr = method.GetCustomAttribute<MyTestAttribute>()!;
+        if (attr.Skip)
+        {
+            Interlocked.Increment(ref _skipped);
+            SafePrint($"  [SKIP] {method.Name}", ConsoleColor.Yellow);
+            return;
         }
 
-        return result;
+        var type = method.DeclaringType!;
+        object? instance = Activator.CreateInstance(type);
+        
+        var before = type.GetMethods().FirstOrDefault(m => m.GetCustomAttribute<MyBeforeAttribute>() != null);
+        var after = type.GetMethods().FirstOrDefault(m => m.GetCustomAttribute<MyAfterAttribute>() != null);
+        var timeoutAttr = method.GetCustomAttribute<MyTimeoutAttribute>();
+
+        try
+        {
+            before?.Invoke(instance, null);
+
+            // Создаем задачу для выполнения теста
+            Task testTask = Task.Run(async () => 
+            {
+                var result = method.Invoke(instance, args);
+                if (result is Task t) await t;
+            });
+            
+            if (timeoutAttr != null)
+            {
+                var delayTask = Task.Delay(timeoutAttr.Milliseconds);
+                var completedTask = await Task.WhenAny(testTask, delayTask);
+                
+                if (completedTask == delayTask)
+                    throw new TimeoutException($"Тест не уложился в {timeoutAttr.Milliseconds} мс");
+            }
+            
+            await testTask; // ожидание завершения теста
+            after?.Invoke(instance, null);
+
+            Interlocked.Increment(ref _passed);
+            SafePrint($"  [PASS] {method.Name} {(args != null ? string.Join(",", args) : "")}", ConsoleColor.Green);
+        }
+        catch (Exception ex)
+        {
+            Interlocked.Increment(ref _failed);
+            var realMessage = ex.InnerException?.Message ?? ex.Message;
+            SafePrint($"  [FAIL] {method.Name} -> {realMessage}", ConsoleColor.Red);
+        }
+    }
+
+    private void SafePrint(string message, ConsoleColor color)
+    {
+        lock (_consoleLock)
+        {
+            Console.ForegroundColor = color;
+            Console.WriteLine(message);
+            Console.ResetColor();
+        }
     }
 }

@@ -9,17 +9,14 @@ class Program
 {
     static async Task Main(string[] args)
     {
-        Console.Title = "Custom Unit Test Framework";
+        var assembly = Assembly.GetExecutingAssembly();
+        var executor = new TestExecutor();
 
-        // Получаем текущую сборку, в которой лежат наши тесты
-        Assembly currentAssembly = Assembly.GetExecutingAssembly();
-
-        TestExecutor executor = new TestExecutor();
+        Console.WriteLine("Начинаем нагрузочное тестирование...");
         
-        // Запускаем процесс тестирования
-        await executor.RunTestsAsync(currentAssembly);
+        await executor.RunTestsParallelAsync(assembly, maxParallelism: 10);
 
-        Console.WriteLine("\nНажмите любую клавишу для выхода...");
+        Console.WriteLine("\nТестирование завершено.");
         Console.ReadKey();
     }
 }
